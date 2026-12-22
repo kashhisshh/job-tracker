@@ -1,0 +1,10 @@
+node_modules
+.next
+.env
+.env.local
+.data
+db/seed-data.local.json
+*.log
+next-env.d.ts
+tsconfig.tsbuildinfo
+.DS_Store
