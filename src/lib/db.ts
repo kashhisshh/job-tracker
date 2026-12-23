@@ -24,7 +24,12 @@ const globalCache = globalThis as unknown as { __jobTrackerDb?: Promise<DbState>
 async function init(): Promise<DbState> {
   const url = process.env.DATABASE_URL;
   if (url) {
-    const { Pool: PgPool } = await import('pg');
+    const pgModule = (await import('pg')) as unknown as {
+      Pool?: typeof Pool;
+      default?: { Pool?: typeof Pool };
+    };
+    const PgPool = pgModule.Pool ?? pgModule.default?.Pool;
+    if (!PgPool) throw new Error('pg: Pool export not found');
     const needsSsl = /sslmode=(require|verify-ca|verify-full)/.test(url) || /neon\.tech|supabase\.co/.test(url);
     const pool = new PgPool({
       connectionString: url,

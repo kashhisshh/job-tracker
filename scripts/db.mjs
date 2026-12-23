@@ -20,7 +20,9 @@ export async function loadEnv() {
 
 export async function connect() {
   if (process.env.DATABASE_URL) {
-    const { Pool } = await import('pg');
+    const pgModule = await import('pg');
+    const Pool = pgModule.Pool ?? pgModule.default?.Pool;
+    if (!Pool) throw new Error('pg: Pool export not found');
     const needsSsl = /sslmode=(require|verify-ca|verify-full)/.test(process.env.DATABASE_URL);
     const pool = new Pool({ connectionString: process.env.DATABASE_URL, ssl: needsSsl ? { rejectUnauthorized: false } : undefined });
     return {
