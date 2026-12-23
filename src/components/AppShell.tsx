@@ -55,9 +55,14 @@ export function AppShell({
             })}
           </nav>
 
-          <div className="hidden items-center gap-3 sm:flex">
-            <span className="max-w-[14rem] truncate text-xs text-slate-500">{user.email}</span>
-            <button type="button" onClick={signOut} className="btn-ghost px-2.5 py-1.5 text-xs" disabled={signingOut}>
+          <div className="flex items-center gap-2">
+            <span className="hidden max-w-[14rem] truncate text-xs text-slate-500 sm:inline">{user.email}</span>
+            <button
+              type="button"
+              onClick={signOut}
+              className="btn-ghost whitespace-nowrap px-2.5 py-1.5 text-xs"
+              disabled={signingOut}
+            >
               {signingOut ? 'Signing out…' : 'Sign out'}
             </button>
           </div>
