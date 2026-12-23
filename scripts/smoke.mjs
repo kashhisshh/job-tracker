@@ -69,7 +69,11 @@ try {
 
   // 2. Sign in to the demo account
   await page.goto(`${BASE}/login`, { waitUntil: 'networkidle0' });
+  // The fields may arrive prefilled with the demo credentials; select all
+  // before typing so the value is replaced rather than appended to.
+  await page.click('#email', { clickCount: 3 });
   await page.type('#email', EMAIL);
+  await page.click('#password', { clickCount: 3 });
   await page.type('#password', PASSWORD);
   await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), page.click('button[type="submit"]')]);
   await waitForText('Your board');
