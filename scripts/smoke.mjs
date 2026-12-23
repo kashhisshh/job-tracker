@@ -27,6 +27,7 @@ const browser = await puppeteer.launch({
 });
 
 const page = await browser.newPage();
+page.on('dialog', (dialog) => dialog.accept());
 const problems = [];
 page.on('pageerror', (error) => problems.push(`page error: ${error.message}`));
 page.on('console', (message) => {
@@ -77,6 +78,10 @@ try {
   await page.type('#password', PASSWORD);
   await Promise.all([page.waitForNavigation({ waitUntil: 'networkidle0' }), page.click('button[type="submit"]')]);
   await waitForText('Your board');
+  const countBefore = await page.evaluate(() => {
+    const match = /(\d+) applications/.exec(document.body.innerText);
+    return match ? Number(match[1]) : -1;
+  });
   await shot('02-board', { fullPage: true });
 
   // 3. A single application, with its history
@@ -132,6 +137,32 @@ try {
   await clickText('Add to board');
   await waitForText('Added to your board');
   await shot('06-import-committed', { fullPage: true });
+
+  // Put the board back the way it was: the card this run created is deleted
+  // through the app's own delete button, so a smoke run never leaves the demo
+  // board with a duplicate.
+  const createdHref = await page.evaluate(() => {
+    const link = Array.from(document.querySelectorAll('a')).find((node) =>
+      (node.textContent ?? '').toLowerCase().includes('open the application'),
+    );
+    return link ? link.getAttribute('href') : null;
+  });
+  if (!createdHref) throw new Error('the committed card has no link to open it');
+  await page.goto(`${BASE}${createdHref}`, { waitUntil: 'networkidle0' });
+  await waitForText('History');
+  await clickText('delete');
+  await page.waitForFunction(
+    () => window.location.pathname === '/board' || document.body.innerText.includes('Your board'),
+    { timeout: 20000 },
+  );
+  const countAfter = await page.evaluate(() => {
+    const match = /(\d+) applications/.exec(document.body.innerText);
+    return match ? Number(match[1]) : -1;
+  });
+  if (countBefore !== countAfter) {
+    throw new Error(`the board went from ${countBefore} to ${countAfter} applications; cleanup failed`);
+  }
+  console.log(`ok    board back to ${countAfter} applications after cleanup`);
 
   console.log('ok    all steps passed');
   if (problems.length) {
