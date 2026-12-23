@@ -299,7 +299,12 @@ export function ApplicationDetail({
                   {event.kind === 'followup' && 'Follow-up drafted'}
                 </p>
                 <p className="text-xs text-slate-500">
-                  {new Date(event.created_at).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}
+                  {new Date(event.created_at).toLocaleString('en-GB', {
+                    dateStyle: 'medium',
+                    timeStyle: 'short',
+                    timeZone: 'UTC',
+                  })}{' '}
+                  UTC
                 </p>
                 {event.note && <p className="mt-1 text-xs text-slate-600">{event.note}</p>}
               </li>
