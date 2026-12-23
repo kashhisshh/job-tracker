@@ -32,6 +32,11 @@ export async function GET(request: Request) {
         }
       })(),
     },
+    googleSignIn: {
+      configured: Boolean(process.env.GMAIL_CLIENT_ID && process.env.GMAIL_CLIENT_SECRET),
+      redirectUri: process.env.GOOGLE_LOGIN_REDIRECT_URI ?? null,
+      scope: 'openid email profile',
+    },
     gmail: {
       configured: Boolean(
         process.env.GMAIL_CLIENT_ID && process.env.GMAIL_CLIENT_SECRET && process.env.GMAIL_REDIRECT_URI,
