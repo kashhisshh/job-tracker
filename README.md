@@ -1,199 +1,133 @@
 # jobtracker
 
-A full-stack job-application tracker: every application on a board by stage, confirmation and
-rejection emails imported into draft cards, and follow-ups drafted for the ones that go quiet.
+A job-application tracker that keeps itself up to date. Paste a confirmation or rejection email
+and it becomes a card on a board; emails can also be pulled from Gmail. Follow-ups for the
+applications that go quiet are drafted from that application's own details.
 
-Next.js (App Router) + TypeScript + Tailwind, Postgres with SQL migrations, cookie sessions
-stored server-side, and an optional AI layer that is off by default.
+**Live demo:** https://job-tracker-ivory-rho.vercel.app
+**Demo login:** `demo@jobtracker.local` / `demo1234` (the board is entirely made-up data)
 
----
+![The board, grouped by stage](docs/board.png)
 
 ## What it does
 
-- **Board by stage** — applied, replied, interview, offer, rejected. Move a card and the change
-  is written through the API with an audit event.
-- **Add an application** — company, role, stage, source, date, job link, notes. Server-side
-  validation on every field; nothing is trusted from the client.
-- **Import an email** — paste a confirmation or rejection. A deterministic parser recognises
-  LinkedIn, Workday, Lever, Greenhouse, Naukri and Wellfound templates plus plain rejections and
-  interview invitations, and extracts company, role, stage and date. You confirm or correct the
-  draft before it becomes a card.
-- **AI, when it earns its place** — if the parser is unsure (low confidence or a missing company
-  or role) and a key is configured, the model classifies the email and must return a strict JSON
-  shape. If it is still unsure, the draft is queued for review instead of being guessed. Separately,
-  an application sitting at applied or replied for 7+ days gets a short follow-up draft grounded in
-  that application's own details.
-- **Gmail import (optional, off by default)** — OAuth with `gmail.readonly`, tokens stored
-  server-side per user, messages parsed into import drafts. Needs your own Google OAuth client.
+- **A board by stage.** Applied, replied, interview, offer, rejected. Moving a card writes through
+  the API and records an audit event, so the history is real rather than implied.
+- **Add an application** with company, role, stage, source, date, job link and notes. Every field
+  is validated on the server; nothing from the browser is trusted.
+- **Import an email.** Paste it and a deterministic parser recognises LinkedIn, Workday, Lever,
+  Greenhouse, Naukri and Wellfound templates plus plain rejections and interview invitations. It
+  extracts company, role, stage and date, shows its confidence and the signals it used, and you
+  confirm or correct the draft before anything is saved.
+- **Pull from Gmail (optional).** Connect a mailbox with the read-only scope, then scan: the scan
+  first lists the mail it would use and saves nothing until you press the second button.
+- **Follow-up drafts.** An application sitting at applied or replied for a week gets a short,
+  specific nudge written from its own role, company, date and notes. Copy it and send it yourself;
+  the app never sends mail as you.
+
+![Reading a pasted email](docs/import.png)
 
 ## Stack
 
-| Layer | Choice | Why |
-| --- | --- | --- |
-| Framework | Next.js 15 App Router | Server components read the database directly; route handlers are the API. |
-| Language | TypeScript, strict | |
-| Styling | Tailwind CSS | No component library to explain away. |
-| Database | Postgres (SQL, no ORM) | `db/migrations/*.sql` are the schema. Queries are parameterised by hand, so every join and index is visible. |
-| Local dev database | PGlite (Postgres in WASM) | `npm run dev` works with nothing installed; the same SQL runs on real Postgres. |
-| Auth | scrypt password hashes + opaque session tokens | Session tokens are 256-bit random values; only their SHA-256 is stored. |
-| AI | OpenAI-compatible chat completions | Server-only, rate limited, JSON-shaped output, deterministic fallback. |
+| Layer | Choice |
+| --- | --- |
+| Framework | Next.js 15 App Router, React 19, TypeScript in strict mode |
+| Styling | Tailwind CSS |
+| Database | Postgres, plain SQL and migrations (no ORM) |
+| Local database | PGlite, Postgres in WASM, so `npm run dev` needs nothing installed |
+| Auth | scrypt password hashes, opaque session tokens stored hashed in the database |
+| AI | any OpenAI-compatible chat endpoint, server-only, with a deterministic fallback |
 
-## Architecture
+The database layer is one small module with two drivers behind the same `query()` interface, so
+every migration and every query is identical on PGlite and on real Postgres.
 
-```
-src/
-  app/
-    page.tsx                  landing (redirects to /board when signed in)
-    login/ signup/            auth screens (client forms posting to the API)
-    board/                    server component: reads applications, renders the board
-    applications/new/         add form
-    applications/[id]/        detail: stage, fields, notes, follow-up, history
-    import/                   paste + parse + confirm, recent imports
-    api/
-      auth/{signup,login,logout}
-      applications/           GET list, POST create
-      applications/[id]/      GET, PATCH, DELETE
-      applications/[id]/followup  POST -> AI draft or template
-      import/parse            POST -> parse only, writes an imported_emails row
-      import/commit           POST -> creates the application, links the import
-      gmail/{connect,callback,sync}
-  lib/
-    db.ts          one query interface over node-postgres or PGlite
-    auth.ts        hashing, sessions, requireUser
-    api.ts         JSON helpers, same-origin check, session lookup
-    applications.ts  all application SQL and the stage-change audit
-    parser.ts      deterministic email parser
-    ai.ts          classification fallback, follow-up drafting, quota
-    validation.ts  stages, sources, sanitisers, date helpers
-  middleware.ts    redirects cookie-less requests away from protected pages
-db/migrations/     the schema, applied in order, once each
-scripts/           migrate.mjs, seed.mjs
-```
+## How the import works
 
-### Schema
+1. The parser reads the sender, subject and body and scores itself: template recognised, stage
+   signal, company found, role found. High confidence goes straight to a draft; anything thin is
+   marked for review instead of being guessed.
+2. If a model is configured and the parser is unsure, the model is asked once for a strict JSON
+   shape. A company the email never mentioned, an invalid stage or malformed JSON is discarded, not
+   trusted.
+3. The draft is written to `imported_emails`, not to the board. You see the fields, fix anything
+   wrong, and press the button that turns it into a card.
 
-`users`, `sessions`, `applications`, `application_events`, `imported_emails`, `ai_usage`,
-`oauth_accounts`, plus `schema_migrations` and `seed_runs` for bookkeeping. Every table that holds
-user data has `user_id` and every query filters on it; there is no unscoped read path.
+Gmail import follows the same path. The scan is a dry run by default: it returns the subject,
+sender, date, parsed stage and confidence for each mail it would use, and only a separate button
+queues them as drafts. HTML-only mail is stripped to text first, because most application email
+has no plain-text part.
 
-Indexes exist where the board reads: `(user_id, stage)` and `(user_id, applied_on desc)` on
-applications, `(user_id, created_at desc)` on imports and AI usage.
+The shared demo account is refused by the connect, callback and sync routes on the server, in every
+mode, so a public login can never reach a real mailbox. A real user signs up with their own email.
 
-### Auth
-
-- Passwords: scrypt (N=16384, r=8, p=1, 64-byte key, 16-byte salt), compared in constant time.
-- Sessions: random 256-bit token in an `httpOnly`, `sameSite=lax`, `secure`-in-production cookie.
-  The database stores only `sha256(token)`, so a database leak does not hand over live sessions.
-  30-day expiry, checked on every request; logout deletes the row.
-- API routes resolve the user from the session cookie, never from a body or query parameter.
-  State-changing routes also check `Origin` against `Host`.
-
-## Running it
+## Run it locally
 
 ```bash
 npm install
-cp .env.example .env.local      # optional; the defaults work
-npm run db:migrate              # creates the schema
-npm run db:seed                 # demo account with 26 synthetic applications
-npm run dev                     # http://localhost:3000
+npm run db:migrate      # creates the schema in .data/pglite
+npm run db:seed         # demo account with 26 synthetic applications
+npm run dev             # http://localhost:3000
 ```
 
-Demo login: `demo@jobtracker.local` / `demo1234`.
+Log in as `demo@jobtracker.local` / `demo1234`. No database install, no API key, no Google client
+is needed for that: with no `DATABASE_URL` the app uses PGlite, and with no `AI_API_KEY` the
+follow-ups fall back to a plain template and the parser carries the import alone.
 
-The demo dataset in `db/seed-data.json` is synthetic: invented companies, roles and dates. Real
-application history should live in `db/seed-data.local.json`, which is gitignored, and be loaded
-with `npm run db:seed -- --data db/seed-data.local.json`.
+Point it at a real Postgres instead with `DATABASE_URL=postgresql://… npm run db:migrate`, then
+`npm run db:seed`.
 
-To seed your own account instead:
+### Tests
 
 ```bash
-npm run db:seed -- --email you@example.com --password 'your-password' --name "Your Name"
+npm run smoke           # end-to-end against a running server, saves screenshots
+BASE_URL=https://your-deployment.vercel.app SHOT_DIR=/tmp/shots npm run smoke
+npx tsx scripts/test-html-email.mjs   # html-only email through the reader and parser
 ```
 
-`npm run db:seed -- --reset` clears that account's applications first.
+The smoke test signs in, opens a card, drafts a follow-up, pastes an email, parses it and commits
+it, and fails loudly if any step does not reach the expected screen.
 
-### Database
+## Environment
 
-With no `DATABASE_URL` the app uses PGlite, a real Postgres engine compiled to WASM, persisted in
-`.data/pglite`. Set `DATABASE_URL` to use any Postgres (Neon, Supabase, RDS, a local install):
+| Variable | Needed for |
+| --- | --- |
+| `DATABASE_URL` | Production Postgres. Unset means PGlite in `.data/pglite`. |
+| `AI_API_KEY` | The model calls. Server-only, never `NEXT_PUBLIC_`. |
+| `AI_BASE_URL` | Defaults to OpenAI; any OpenAI-compatible endpoint works. |
+| `AI_MODEL` | Defaults to `gpt-4o-mini`. |
+| `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REDIRECT_URI` | Gmail import. Off unless all three are set. |
+| `DEMO_EMAILS` | Which accounts are treated as the public demo. Defaults to `demo@jobtracker.local`. |
 
-```bash
-DATABASE_URL=postgresql://user:pass@host:5432/jobtracker?sslmode=require npm run db:migrate
-```
-
-Both drivers run the same migrations and the same queries; only `src/lib/db.ts` knows which is
-active. The trade-off: PGlite is a single connection, so transactions are serialised in-process.
-That is fine for local development and wrong for production, which is why production uses a pool.
-
-## Environment variables
-
-| Variable | Required | Purpose |
-| --- | --- | --- |
-| `DATABASE_URL` | production | Postgres connection string. Omit locally to use PGlite. |
-| `PGLITE_DIR` | no | Where the local database lives. Default `.data/pglite`. |
-| `AI_API_KEY` | no | Server-only key for the AI features. **Never** `NEXT_PUBLIC_`. |
-| `AI_BASE_URL` | no | Default `https://api.openai.com/v1`. Any OpenAI-compatible endpoint works. |
-| `AI_MODEL` | no | Default `gpt-4o-mini`. |
-| `AI_HOURLY_LIMIT` | no | Model calls per user per hour. Default 30. |
-| `FOLLOWUP_DAYS` | no | Days before a follow-up is offered. Default 7. |
-| `GMAIL_CLIENT_ID` / `GMAIL_CLIENT_SECRET` / `GMAIL_REDIRECT_URI` | no | Enables the Gmail import. |
-
-## AI: what it costs and what happens without it
-
-Two calls exist, both server-side:
-
-1. **Classification** — only runs when the deterministic parser is unsure. Roughly 800 input and
-   80 output tokens per email. On `gpt-4o-mini` (about $0.15 per million input tokens and $0.60 per
-   million output) that is well under $0.001 per email, so a hundred imports cost a few cents.
-2. **Follow-up drafting** — about 300 input and 200 output tokens, again under a cent per draft.
-
-Guard rails: a per-user hourly quota (`ai_usage` table), `max_tokens` caps (300 and 400), a 20-second
-timeout, and JSON-only responses that are validated field by field. A model that returns a company
-the email never mentioned, an invalid stage, or malformed JSON is discarded, not trusted. With
-`AI_API_KEY` unset, classification falls back to the parser (and the review queue) and follow-ups
-fall back to a template built from the application record. Every screen works with AI off.
-
-## Gmail import (optional)
-
-Off unless all three Gmail variables are set. To turn it on you need to create your own OAuth client:
-
-1. In Google Cloud Console create a project, then **APIs & Services → Library → Gmail API → Enable**.
-2. **OAuth consent screen**: External, add your own Google account as a test user.
-3. **Credentials → Create credentials → OAuth client ID → Web application**. Authorised redirect URI:
-   `http://localhost:3000/api/gmail/callback` for local, and
-   `https://<your-app>.vercel.app/api/gmail/callback` for production.
-4. Copy the client ID and secret into `GMAIL_CLIENT_ID` and `GMAIL_CLIENT_SECRET`, and set
-   `GMAIL_REDIRECT_URI` to the matching callback URL.
-5. Sign in, open **Import email**, and connect Gmail. "Scan Gmail now" reads the last 60 days of
-   application mail and queues the job-related messages as import drafts.
-
-Scope is `gmail.readonly`. Tokens live in `oauth_accounts`, never in the browser.
+`GET /api/health` reports the driver, applied migrations, row counts and whether AI and Gmail are
+configured; `?probe=1` also makes one tiny model call and returns the provider status.
 
 ## Deploying
 
-1. Push this repo to GitHub.
-2. Create a Postgres database (Neon free tier is enough) and copy its connection string.
-3. Import the repo on Vercel, add `DATABASE_URL` (and `AI_API_KEY` if you want AI) as environment
-   variables, deploy.
-4. Run the migrations once against the production database:
-   `DATABASE_URL='postgres://…' npm run db:migrate` from your machine.
+1. Create a Postgres database (Neon's free tier is enough) and run `DATABASE_URL=… npm run db:migrate`.
+2. Import the repo on Vercel, set `DATABASE_URL` and, if you want the AI and Gmail features, the
+   variables above, then deploy.
+3. Seed the demo board with `DATABASE_URL=… npm run db:seed`.
+
+For Gmail, the OAuth client needs the deployed callback URL exactly:
+`https://<your-app>.vercel.app/api/gmail/callback`, with the `gmail.readonly` scope. Google shows
+its unverified-app warning for a personal client; that is expected.
 
 ## Trade-offs, honestly
 
-- **No ORM.** Hand-written SQL is more code but every query is reviewable and there is no hidden
-  N+1. Migrations are plain files applied by a 40-line script.
-- **No drag and drop.** Cards move with a select, which works on a phone and needs no dependency.
-- **Parser is heuristic.** It is tuned for the templates that actually appear in an Indian job
+- **No ORM.** More code, but every query is visible and there is no hidden N+1.
+- **The parser is heuristic.** It is tuned for the templates that actually show up in an Indian job
   search; anything else goes to review with a confidence score rather than a guess.
-- **The AI is a fallback, not the product.** It cannot invent a company or a date: an unsure result
-  is queued for the user.
-- **Rate limiting is per user, in Postgres.** Fine for one deployment; a shared store would be the
-  next step if this were multi-tenant at scale.
-- **No email sending.** Follow-ups are drafted for you to copy, so the app never sends mail as you.
+- **AI is a fallback, not the product.** It cannot invent a company or a date, and with no key
+  every screen still works.
+- **Rate limiting is per user, in Postgres.** Fine for one deployment; a shared store is the next
+  step for multi-tenant scale.
+- **No drag and drop.** Cards move with a button or a select, which works on a phone and needs no
+  dependency.
+- **No email sending.** Follow-ups are drafted for you to copy, so the app never writes to anyone
+  on your behalf.
 
-## Next steps I would take
+## What I would build next
 
+- A weekly digest of applications that have gone quiet.
+- Bulk import from an old spreadsheet.
 - Drag and drop with optimistic updates.
-- Bulk import from a CSV export of an old spreadsheet.
-- A weekly digest of stale applications.
-- Playwright tests around the import flow and stage changes.
