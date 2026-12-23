@@ -8,3 +8,6 @@ db/seed-data.local.json
 next-env.d.ts
 tsconfig.tsbuildinfo
 .DS_Store
+
+.vercel
+.env*
