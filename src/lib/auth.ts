@@ -2,6 +2,7 @@ import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from
 import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { query, queryOne } from './db';
+import { isDemoEmail } from './demo';
 
 export const SESSION_COOKIE = 'jt_session';
 const SESSION_DAYS = 30;
@@ -110,13 +111,74 @@ export async function findUserByEmail(email: string): Promise<UserRow | null> {
   return queryOne<UserRow>('select id, email, name, password_hash from users where lower(email) = lower($1)', [email]);
 }
 
-export async function createUser(name: string, email: string, password: string): Promise<SessionUser> {
+/**
+ * Google sign-in, keyed on the subject Google issued for the account.
+ *
+ * The email is only ever a display value here. An account is matched by sub,
+ * never by address: silently attaching a Google sign-in to whichever account
+ * happens to hold a matching email would hand that account to whoever controls
+ * the address. If an address is already taken by an account with no Google
+ * subject, the sign-in is refused and the person has to sign into that account
+ * and link Google from there.
+ *
+ * The demo account can never be reached this way.
+ */
+export type GoogleSignInResult =
+  | { status: 'ok'; user: SessionUser }
+  | { status: 'email_taken'; email: string }
+  | { status: 'demo' };
+
+export async function signInWithGoogle(identity: {
+  sub: string;
+  email: string;
+  name: string | null;
+}): Promise<GoogleSignInResult> {
+  if (isDemoEmail(identity.email)) return { status: 'demo' };
+
+  const bySub = await queryOne<{ id: string; email: string; name: string; auth_provider: string }>(
+    'select id, email, name, auth_provider from users where google_sub = $1',
+    [identity.sub],
+  );
+  if (bySub) {
+    if (isDemoEmail(bySub.email)) return { status: 'demo' };
+    return { status: 'ok', user: { id: bySub.id, email: bySub.email, name: bySub.name } };
+  }
+
+  const byEmail = await queryOne<{ id: string; email: string; name: string }>(
+    'select id, email, name from users where lower(email) = lower($1)',
+    [identity.email],
+  );
+  if (byEmail) return { status: 'email_taken', email: byEmail.email };
+
   const id = randomUUID();
-  await query('insert into users (id, email, name, password_hash) values ($1, $2, $3, $4)', [
-    id,
-    email.trim(),
-    name.trim(),
-    hashPassword(password),
-  ]);
-  return { id, email: email.trim(), name: name.trim() };
+  const name = (identity.name ?? identity.email.split('@')[0]).slice(0, 80);
+  try {
+    await query(
+      `insert into users (id, email, name, password_hash, auth_provider, google_sub)
+       values ($1, $2, $3, $4, 'google', $5)`,
+      [id, identity.email, name, 'google-sso$no-password', identity.sub],
+    );
+  } catch {
+    // Two sign-ins for the same new subject raced; take the row that won.
+    const existing = await queryOne<{ id: string; email: string; name: string }>(
+      'select id, email, name from users where google_sub = $1',
+      [identity.sub],
+    );
+    if (existing) return { status: 'ok', user: existing };
+    throw new Error('Could not create the account');
+  }
+  return { status: 'ok', user: { id, email: identity.email, name } };
+}
+
+/**
+ * Links a Google subject to an account that is already signed in. This is the
+ * only way an existing account gains a Google sign-in: the person proves the
+ * account first, then proves the Google account.
+ */
+export async function linkGoogleToCurrentUser(userId: string, sub: string): Promise<boolean> {
+  const rows = await query<{ id: string }>(
+    'update users set google_sub = $2, auth_provider = $3 where id = $1 and google_sub is null returning id',
+    [userId, sub, 'google'],
+  );
+  return rows.length > 0;
 }
