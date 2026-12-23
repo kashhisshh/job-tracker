@@ -97,6 +97,39 @@ function findPlainText(part: GmailPart | undefined): string | null {
   return null;
 }
 
+function findHtml(part: GmailPart | undefined): string | null {
+  if (!part) return null;
+  if (part.mimeType === 'text/html' && part.body?.data) return decodeBase64Url(part.body.data);
+  for (const child of part.parts ?? []) {
+    const found = findHtml(child);
+    if (found) return found;
+  }
+  return null;
+}
+
+/**
+ * Many application emails are HTML only. Strip the markup so the parser sees
+ * the same sentences it would see in a plain-text body: block tags become
+ * newlines (the parser reads title lines), scripts and styles are dropped,
+ * entities decoded.
+ */
+export function htmlToText(html: string): string {
+  return html
+    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, ' ')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(p|div|tr|li|h[1-6]|table)>/gi, '\n')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/gi, "'")
+    .replace(/[ \t]+/g, ' ')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
 export interface GmailMessage {
   id: string;
   subject: string | null;
@@ -116,8 +149,9 @@ export async function getMessage(accessToken: string, id: string): Promise<Gmail
   };
   const headers = payload.payload?.headers ?? [];
   const header = (name: string) => headers.find((item) => item.name.toLowerCase() === name)?.value ?? null;
-  const text = findPlainText(payload.payload) ?? '';
-  if (!text) return null;
+  const plain = findPlainText(payload.payload);
+  const text = plain ?? htmlToText(findHtml(payload.payload) ?? '');
+  if (!text.trim()) return null;
   const internal = payload.internalDate ? Number(payload.internalDate) : NaN;
   return {
     id,
