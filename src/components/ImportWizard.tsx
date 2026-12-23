@@ -27,6 +27,16 @@ interface ParsedDraft {
   template: string;
 }
 
+interface GmailMatch {
+  subject: string | null;
+  from: string | null;
+  receivedAt: string | null;
+  stage: string;
+  company: string | null;
+  role: string | null;
+  confidence: number;
+}
+
 interface RecentImport {
   id: string;
   subject: string | null;
@@ -86,7 +96,15 @@ Kestrel Systems Recruiting`,
   },
 ];
 
-export function ImportWizard({ aiEnabled, gmailEnabled }: { aiEnabled: boolean; gmailEnabled: boolean }) {
+export function ImportWizard({
+  aiEnabled,
+  gmailEnabled,
+  gmailDemoBlocked = false,
+}: {
+  aiEnabled: boolean;
+  gmailEnabled: boolean;
+  gmailDemoBlocked?: boolean;
+}) {
   const router = useRouter();
   const [text, setText] = useState('');
   const [subject, setSubject] = useState('');
@@ -101,6 +119,44 @@ export function ImportWizard({ aiEnabled, gmailEnabled }: { aiEnabled: boolean; 
   const [committing, setCommitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [addedId, setAddedId] = useState<string | null>(null);
+  const [gmailBusy, setGmailBusy] = useState(false);
+  const [gmailError, setGmailError] = useState<string | null>(null);
+  const [gmailMatches, setGmailMatches] = useState<GmailMatch[] | null>(null);
+  const [gmailQueued, setGmailQueued] = useState<number | null>(null);
+
+  /**
+   * A scan never writes anything on the first pass: it returns the mails it
+   * would turn into cards so they can be read before they exist.
+   */
+  async function scanGmail(dryRun: boolean) {
+    setGmailBusy(true);
+    setGmailError(null);
+    try {
+      const response = await fetch(`/api/gmail/sync${dryRun ? '?dryRun=1' : ''}`, { method: 'POST' });
+      const payload = (await response.json()) as {
+        error?: string;
+        dryRun?: boolean;
+        queued?: number;
+        matches?: GmailMatch[];
+      };
+      if (!response.ok) {
+        setGmailError(payload.error ?? 'Could not scan Gmail');
+        return;
+      }
+      if (dryRun) {
+        setGmailMatches(payload.matches ?? []);
+        setGmailQueued(null);
+      } else {
+        setGmailQueued(payload.queued ?? 0);
+        setGmailMatches(null);
+        router.refresh();
+      }
+    } catch {
+      setGmailError('Could not reach the server');
+    } finally {
+      setGmailBusy(false);
+    }
+  }
 
   function loadSample(sample: (typeof SAMPLES)[number]) {
     setText(sample.text);
@@ -243,12 +299,70 @@ export function ImportWizard({ aiEnabled, gmailEnabled }: { aiEnabled: boolean; 
           ))}
         </div>
 
+        {gmailDemoBlocked ? (
+          <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
+            <p className="text-xs text-slate-600">
+              Gmail import is off on the shared demo account, because anyone can sign in to it. Create your own account
+              on this site to connect an inbox; everything on the demo board stays made up.
+            </p>
+          </div>
+        ) : null}
+
         {gmailEnabled ? (
           <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3">
-            <p className="text-xs text-slate-600">Gmail is connected on this deployment. Pull the last 60 days of mail.</p>
-            <button type="button" className="btn-ghost mt-2 text-xs" onClick={() => fetch('/api/gmail/sync', { method: 'POST' }).then(() => router.refresh())}>
-              Scan Gmail now
-            </button>
+            <p className="text-xs text-slate-600">
+              Gmail import is enabled on this deployment. Connect your inbox, then scan: the scan lists what it would add
+              and nothing is saved until you press the button under the list.
+            </p>
+            <div className="mt-2 flex flex-wrap gap-2">
+              <a href="/api/gmail/connect" className="btn-ghost text-xs">
+                Connect Gmail
+              </a>
+              <button type="button" className="btn-ghost text-xs" onClick={() => scanGmail(true)} disabled={gmailBusy}>
+                {gmailBusy ? 'Scanning…' : 'Scan Gmail'}
+              </button>
+            </div>
+
+            {gmailError && <p className="mt-2 text-xs text-rose-700">{gmailError}</p>}
+
+            {gmailQueued !== null && (
+              <p className="mt-2 text-xs text-emerald-700">
+                Queued {gmailQueued} mail{gmailQueued === 1 ? '' : 's'} as import drafts. They are listed under recent
+                imports below, waiting for you to confirm each one.
+              </p>
+            )}
+
+            {gmailMatches && (
+              <div className="mt-3 rounded-lg border border-slate-200 bg-white">
+                <div className="flex items-center justify-between border-b border-slate-100 px-3 py-2">
+                  <span className="text-xs font-medium text-slate-700">
+                    {gmailMatches.length === 0 ? 'Nothing in the last 60 days looks like application mail' : `${gmailMatches.length} mail${gmailMatches.length === 1 ? '' : 's'} would become cards`}
+                  </span>
+                  <span className="text-[11px] text-slate-500">Nothing saved yet</span>
+                </div>
+                <ul className="max-h-64 divide-y divide-slate-100 overflow-auto">
+                  {gmailMatches.map((match, index) => (
+                    <li key={`${match.subject ?? 'mail'}-${index}`} className="px-3 py-2">
+                      <p className="truncate text-xs font-medium text-slate-800">{match.subject ?? '(no subject)'}</p>
+                      <p className="truncate text-[11px] text-slate-500">
+                        {match.from ?? 'unknown sender'}
+                        {match.receivedAt ? ` · ${match.receivedAt.slice(0, 10)}` : ''}
+                        {match.company ? ` · ${match.company}` : ''}
+                        {match.role ? ` · ${match.role}` : ''}
+                        {` · ${match.stage}`}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+                {gmailMatches.length > 0 && (
+                  <div className="border-t border-slate-100 p-2">
+                    <button type="button" className="btn-primary w-full text-xs" onClick={() => scanGmail(false)} disabled={gmailBusy}>
+                      Queue these {gmailMatches.length} as drafts
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         ) : null}
       </section>

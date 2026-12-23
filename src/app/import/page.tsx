@@ -5,6 +5,7 @@ import { requireUser } from '@/lib/auth';
 import { query } from '@/lib/db';
 import { aiConfigured } from '@/lib/ai';
 import { gmailConfigured } from '@/lib/gmail';
+import { isDemoUser } from '@/lib/demo';
 
 export const dynamic = 'force-dynamic';
 
@@ -41,7 +42,11 @@ export default async function ImportPage() {
         Naukri and Wellfound templates, plus plain rejections and interview invitations.
       </p>
 
-      <ImportWizard aiEnabled={aiConfigured()} gmailEnabled={gmailConfigured()} />
+      <ImportWizard
+        aiEnabled={aiConfigured()}
+        gmailEnabled={gmailConfigured() && !isDemoUser(user)}
+        gmailDemoBlocked={gmailConfigured() && isDemoUser(user)}
+      />
 
       <section className="mt-8">
         <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">Recent imports</h2>
