@@ -55,7 +55,11 @@ async function chat(messages: { role: 'system' | 'user'; content: string }[], ma
       }),
       signal: controller.signal,
     });
-    if (!response.ok) return null;
+    if (!response.ok) {
+      const detail = await response.text().catch(() => '');
+      console.warn('[ai] chat request failed', response.status, detail.slice(0, 300));
+      return null;
+    }
     const payload = (await response.json()) as {
       choices?: { message?: { content?: string } }[];
       usage?: { prompt_tokens?: number; completion_tokens?: number };
@@ -67,7 +71,8 @@ async function chat(messages: { role: 'system' | 'user'; content: string }[], ma
       inputTokens: payload.usage?.prompt_tokens ?? 0,
       outputTokens: payload.usage?.completion_tokens ?? 0,
     };
-  } catch {
+  } catch (error) {
+    console.warn('[ai] chat request threw', error instanceof Error ? error.message : String(error));
     return null;
   } finally {
     clearTimeout(timeout);
