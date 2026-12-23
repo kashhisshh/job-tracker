@@ -7,12 +7,20 @@ applications that go quiet are drafted from that application's own details.
 **Live demo:** https://job-tracker-ivory-rho.vercel.app
 **Demo login:** `demo@jobtracker.local` / `demo1234` (the board is entirely made-up data)
 
+The shared demo is the one account that signs in with a password, because anyone should be able to
+open the public demo. Every other account is Google-only. The demo cannot connect an inbox, cannot
+be reached through Google sign-in, and holds nothing but synthetic records.
+
 ![The board, grouped by stage](docs/board.png)
 
 ## What it does
 
 - **A board by stage.** Applied, replied, interview, offer, rejected. Moving a card writes through
   the API and records an audit event, so the history is real rather than implied.
+- **Sign in with Google.** Real accounts are created and opened with Google sign-in. The ID token is
+  verified on the server against Google's keys, with issuer, audience, nonce and expiry checked, and
+  accounts are matched on Google's subject ID rather than the email address. There are no passwords
+  for real accounts to leak or reset.
 - **Add an application** with company, role, stage, source, date, job link and notes. Every field
   is validated on the server; nothing from the browser is trusted.
 - **Import an email.** Paste it and a deterministic parser recognises LinkedIn, Workday, Lever,
@@ -35,7 +43,7 @@ applications that go quiet are drafted from that application's own details.
 | Styling | Tailwind CSS |
 | Database | Postgres, plain SQL and migrations (no ORM) |
 | Local database | PGlite, Postgres in WASM, so `npm run dev` needs nothing installed |
-| Auth | scrypt password hashes, opaque session tokens stored hashed in the database |
+| Auth | Google sign-in (OpenID Connect, verified server-side with `jose`), opaque session tokens stored hashed in the database |
 | AI | any OpenAI-compatible chat endpoint, server-only, with a deterministic fallback |
 
 The database layer is one small module with two drivers behind the same `query()` interface, so
@@ -69,8 +77,8 @@ npm run db:seed         # demo account with 26 synthetic applications
 npm run dev             # http://localhost:3000
 ```
 
-Log in as `demo@jobtracker.local` / `demo1234`. No database install, no API key, no Google client
-is needed for that: with no `DATABASE_URL` the app uses PGlite, and with no `AI_API_KEY` the
+Sign in with Google, or log in as `demo@jobtracker.local` / `demo1234`. No database install, no API
+key, no Google client is needed for the demo: with no `DATABASE_URL` the app uses PGlite, and with no `AI_API_KEY` the
 follow-ups fall back to a plain template and the parser carries the import alone.
 
 Point it at a real Postgres instead with `DATABASE_URL=postgresql://… npm run db:migrate`, then
@@ -95,7 +103,9 @@ it, and fails loudly if any step does not reach the expected screen.
 | `AI_API_KEY` | The model calls. Server-only, never `NEXT_PUBLIC_`. |
 | `AI_BASE_URL` | Defaults to OpenAI; any OpenAI-compatible endpoint works. |
 | `AI_MODEL` | Defaults to `gpt-4o-mini`. |
-| `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET`, `GMAIL_REDIRECT_URI` | Gmail import. Off unless all three are set. |
+| `GMAIL_CLIENT_ID`, `GMAIL_CLIENT_SECRET` | Google sign-in and the Gmail connect both use this client. |
+| `GOOGLE_LOGIN_REDIRECT_URI` | The sign-in callback, `/api/auth/google/callback` on the deployed host. |
+| `GMAIL_REDIRECT_URI` | The Gmail connect callback, `/api/gmail/callback`. |
 | `DEMO_EMAILS` | Which accounts are treated as the public demo. Defaults to `demo@jobtracker.local`. |
 
 `GET /api/health` reports the driver, applied migrations, row counts and whether AI and Gmail are
