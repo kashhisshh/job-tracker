@@ -4,12 +4,14 @@ import { NextResponse } from 'next/server';
 import { apiUser } from '@/lib/api';
 import { query } from '@/lib/db';
 import { exchangeCode, gmailConfigured } from '@/lib/gmail';
+import { isDemoUser } from '@/lib/demo';
 
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const user = await apiUser();
   if (!user) return NextResponse.redirect(new URL('/login', url.origin));
   if (!gmailConfigured()) return NextResponse.redirect(new URL('/import?gmail=not-configured', url.origin));
+  if (isDemoUser(user)) return NextResponse.redirect(new URL('/import?gmail=demo-account', url.origin));
 
   const code = url.searchParams.get('code');
   const state = url.searchParams.get('state');
@@ -17,7 +19,8 @@ export async function GET(request: Request) {
   const expected = store.get('gmail_state')?.value;
   store.delete('gmail_state');
 
-  if (!code || !state || !expected || state !== expected) {
+  // expected is "<state>.<userId>" from the account that started the flow.
+  if (!code || !state || !expected || expected !== `${state}.${user.id}`) {
     return NextResponse.redirect(new URL('/import?gmail=state-mismatch', url.origin));
   }
 
